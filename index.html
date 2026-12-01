@@ -2341,10 +2341,10 @@
         <div id="lead-address-verified" style="display:none;font-size:11.5px;color:var(--green);margin-top:5px;font-family:'DM Mono',monospace;">✓ Address verified</div>
       </div>
       <div class="form-group" id="lead-source-group">
-        <label class="form-label" for="lead-source">Source <span style="color:var(--red);">*</span></label>
+        <label class="form-label" for="lead-source">Source <span id="lead-source-req" style="color:var(--red);">*</span></label>
         <select class="form-select" id="lead-source" onchange="leadSourceChanged(true)">
           <option value="">Select a source</option>
-          <option>Google Maps/GBP</option>
+          <option>Google Maps / Business Profile</option>
           <option>Google search/website</option>
           <option>AI assistant (ChatGPT, Gemini, etc.)</option>
           <option>Facebook/Instagram</option>
@@ -3318,7 +3318,7 @@ async function loadLeads(){
   if(!_isOwnerSession()){ LEADS=[]; return; }
   const got=await sb.getResult('leads');
   if(!got.ok){ console.error('loadLeads: read failed — keeping leads already in memory'); return; }
-  LEADS=got.rows.map(r=>({db_id:r.id,name:r.name,phone:r.phone,phone2:r.phone2||'',email:r.email,jobType:r.job_type,custType:r.cust_type,sqft:r.sqft,value:r.value,address:r.address,source:r.source,sourceDetail:r.source_detail||'',notes:r.notes,stage:r.stage,detail:r.detail,date:r.date_added}));
+  LEADS=got.rows.map(r=>({db_id:r.id,name:r.name,phone:r.phone,phone2:r.phone2||'',email:r.email,jobType:r.job_type,custType:r.cust_type,sqft:r.sqft,value:r.value,address:r.address,source:r.source,sourceDetail:r.source_detail||'',notes:r.notes,stage:r.stage,detail:r.detail,date:r.date_added,createdAt:r.created_at||''}));
   _leadsLoadOk=true;
 }
 
@@ -14780,7 +14780,7 @@ function leadSmartParse(){
 }
 
 const LEAD_SOURCES=[
-  'Google Maps/GBP',
+  'Google Maps / Business Profile',
   'Google search/website',
   'AI assistant (ChatGPT, Gemini, etc.)',
   'Facebook/Instagram',
@@ -14790,6 +14790,40 @@ const LEAD_SOURCES=[
   'Truck/yard sign',
   'Other (describe)',
 ];
+// Shorter label saved before this list was renamed. Same choice, so those rows
+// stay selected and are not marked "Needs source".
+const LEAD_SOURCE_ALIASES={
+  'Google Maps/GBP':'Google Maps / Business Profile',
+};
+function _fillLeadSourceSelect(){
+  const sel=document.getElementById('lead-source');
+  if(!sel) return;
+  const current=sel.value;
+  const blank=sel.querySelector('option[value=""]');
+  const blankText=blank?blank.textContent:'Select a source';
+  sel.innerHTML='';
+  const first=document.createElement('option');
+  first.value='';
+  first.textContent=blankText;
+  sel.appendChild(first);
+  LEAD_SOURCES.forEach(s=>{
+    const opt=document.createElement('option');
+    opt.value=s;
+    opt.textContent=s;
+    sel.appendChild(opt);
+  });
+  sel.value=LEAD_SOURCES.indexOf(current)!==-1?current:'';
+}
+_fillLeadSourceSelect();
+function _leadSourceCanonical(source){
+  const s=source==null?'':String(source);
+  if(LEAD_SOURCES.indexOf(s)!==-1) return s;
+  return LEAD_SOURCE_ALIASES[s]||'';
+}
+function _setLeadSourceRequiredMark(on){
+  const star=document.getElementById('lead-source-req');
+  if(star) star.hidden=!on;
+}
 function _leadSourceDetailSpec(source){
   if(source==='Referral (name who)') return {label:'Who referred them', placeholder:'Name', missing:'Name who referred them.'};
   if(source==='Other (describe)') return {label:'Describe the source', placeholder:'Short description', missing:'Describe this source.'};
@@ -14828,26 +14862,35 @@ function setLeadSourceForm(source, detail, showLegacy){
   const sel=document.getElementById('lead-source');
   const legacy=document.getElementById('lead-source-legacy');
   const stored=source==null?'':String(source);
-  const known=LEAD_SOURCES.indexOf(stored)!==-1;
-  if(sel) sel.value=known?stored:'';
+  const canonical=_leadSourceCanonical(stored);
+  if(sel) sel.value=canonical||'';
   if(legacy){
-    if(!showLegacy||known){ legacy.hidden=true; legacy.textContent=''; }
+    if(!showLegacy||canonical){ legacy.hidden=true; legacy.textContent=''; }
     else {
-      legacy.hidden=false;
       const shown=stored.trim();
-      legacy.textContent=shown?('Old source: '+shown+'. Pick a real source above.'):'Old source: none. Pick a real source above.';
+      if(!shown){ legacy.hidden=true; legacy.textContent=''; }
+      else {
+        legacy.hidden=false;
+        legacy.textContent='Old source: '+shown+'. Pick a real source above.';
+      }
     }
   }
   const inp=document.getElementById('lead-source-detail');
-  if(inp) inp.value=known?(detail||''):'';
+  if(inp) inp.value=canonical?(detail||''):'';
   leadSourceChanged(false);
 }
-function readLeadSource(){
+// existing is the lead being edited, or null when this is a new lead.
+// A new lead must have a source. An existing lead with a blank source can be saved as-is.
+function readLeadSource(existing){
   const sel=document.getElementById('lead-source');
   const source=(sel?.value||'').trim();
   clearLeadField('lead-source','lead-source-err');
   clearLeadField('lead-source-detail','lead-source-detail-err');
   if(LEAD_SOURCES.indexOf(source)===-1){
+    const stored=existing&&existing.source!=null?String(existing.source):'';
+    if(existing && !stored.trim()){
+      return {source:'', sourceDetail:existing.sourceDetail?String(existing.sourceDetail).trim():''};
+    }
     _markLeadField('lead-source','lead-source-err','Pick a source.');
     try{ sel&&sel.focus(); }catch(e){}
     return null;
@@ -14875,6 +14918,7 @@ function openLeadModalForStage(stage){
     const el=document.getElementById(id); if(el) el.value='';
   });
   setLeadSourceForm('','');
+  _setLeadSourceRequiredMark(true);
   const _ss=document.getElementById('lead-smart-status'); if(_ss) _ss.textContent='';
   const lv=document.getElementById('lead-address-verified');
   if(lv) lv.style.display='none';
@@ -15311,7 +15355,71 @@ let _pipeShowArchived=false;
 let _pipeNeedsSourceOnly=false;
 function leadNeedsSource(lead){
   const stored=lead&&lead.source!=null?String(lead.source):'';
-  return LEAD_SOURCES.indexOf(stored)===-1;
+  return !_leadSourceCanonical(stored);
+}
+function _escLeadText(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+const _LEAD_MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function _leadCreatedYear(createdAt){
+  const m=String(createdAt||'').match(/^(\d{4})-/);
+  return m?+m[1]:0;
+}
+// Reads "2026-11-20" and "Added Nov 19". Yearless text uses created_at's year when
+// the row has one. Nothing here writes the row back.
+function _leadDateParts(raw, createdAt){
+  const s=String(raw==null?'':raw).trim();
+  if(!s) return null;
+  const iso=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(iso){
+    const y=+iso[1], mo=+iso[2], d=+iso[3];
+    if(mo<1||mo>12||d<1||d>31) return null;
+    return {y, mo, d, key:iso[1]+'-'+iso[2]+'-'+iso[3], yearKnown:true};
+  }
+  const added=s.match(/^Added\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,\s*(\d{4}))?$/i);
+  if(!added) return null;
+  const mo=_LEAD_MONTHS.findIndex(n=>n.toLowerCase()===added[1].slice(0,3).toLowerCase())+1;
+  const d=+added[2];
+  if(!mo||d<1||d>31) return null;
+  let y=added[3]?+added[3]:0;
+  let yearKnown=!!added[3];
+  if(!y){
+    y=_leadCreatedYear(createdAt);
+    if(y) yearKnown=true;
+  }
+  if(!y){
+    y=new Date().getFullYear();
+    const cand=new Date(y, mo-1, d);
+    const today=new Date();
+    today.setHours(0,0,0,0);
+    if(cand.getTime()-today.getTime()>60*24*60*60*1000) y-=1;
+    yearKnown=false;
+  }
+  return {y, mo, d, key:y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'), yearKnown};
+}
+function formatLeadDate(raw, createdAt){
+  const p=_leadDateParts(raw, createdAt);
+  if(!p) return String(raw==null?'':raw).trim();
+  const mon=_LEAD_MONTHS[p.mo-1];
+  return p.yearKnown?(mon+' '+p.d+', '+p.y):(mon+' '+p.d);
+}
+function leadDateSortKey(raw, createdAt){
+  const p=_leadDateParts(raw, createdAt);
+  return p?p.key:'';
+}
+function compareLeadDates(a, b){
+  const ka=leadDateSortKey(a&&a.date, a&&a.createdAt);
+  const kb=leadDateSortKey(b&&b.date, b&&b.createdAt);
+  if(ka!==kb){
+    if(!ka) return 1;
+    if(!kb) return -1;
+    return ka<kb?-1:1;
+  }
+  return LEADS.indexOf(a)-LEADS.indexOf(b);
+}
+function leadAddedToday(){
+  const d=new Date();
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 function togglePipeNeedsSource(){
   _pipeNeedsSourceOnly=!_pipeNeedsSourceOnly;
@@ -15335,11 +15443,15 @@ function renderPipeline(){
     const custPill = l.custType==='Commercial'?'tag-com':'tag-res';
     const valStr = l.value?parseFloat(l.value).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}):'';
     const phoneStr = l.phone?((l.detail?' &nbsp;·&nbsp; ':'')+'📞 '+l.phone+(l.phone2?' / '+l.phone2:'')):'';
+    const storedSource=l.source==null?'':String(l.source).trim();
+    const legacySource=leadNeedsSource(l)&&storedSource?`<span class="pipe-needs-tag">${_escLeadText(storedSource)}</span>`:'';
+    const dateShown=formatLeadDate(l.date, l.createdAt);
     return `<div class="jlist-row" style="display:flex;align-items:center;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius-sm);margin-bottom:5px;overflow:hidden;min-height:54px;">
       <div style="width:4px;align-self:stretch;background:${barColor};flex-shrink:0;"></div>
       <div style="flex:1;padding:9px 14px;min-width:0;overflow:hidden;cursor:pointer;" onclick="editLead(${realIdx})" title="Click to edit lead">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <span style="font-size:13.5px;font-weight:600;color:var(--text);">${l.name}</span>
+          ${legacySource}
           ${leadNeedsSource(l)?'<span class="pipe-needs-tag">Needs source</span>':''}
           ${l.jobType?`<span class="tag ${tagClass}" style="font-size:9.5px;padding:1px 7px;">${l.jobType}</span>`:''}
           ${l.custType?`<span class="tag ${custPill}" style="font-size:9.5px;padding:1px 7px;">${l.custType}</span>`:''}
@@ -15348,7 +15460,7 @@ function renderPipeline(){
         ${note?`<div style="font-size:10.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${note}</div>`:''}
       </div>
       ${valStr?`<div style="font-family:'DM Mono',monospace;font-size:13px;font-weight:700;color:var(--accent);padding:0 14px;flex-shrink:0;white-space:nowrap;">${valStr}</div>`:''}
-      ${l.date?`<div class="jlist-date" style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text3);padding:0 10px;flex-shrink:0;white-space:nowrap;">${l.date}</div>`:''}
+      ${dateShown?`<div class="jlist-date" title="${_escLeadText(l.date||'')}" style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text3);padding:0 10px;flex-shrink:0;white-space:nowrap;">${_escLeadText(dateShown)}</div>`:''}
       <div class="jlist-actions" style="display:flex;align-items:center;gap:4px;padding:8px 10px 8px 0;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;max-width:340px;">${actions}</div>
     </div>`;
   }
@@ -15358,7 +15470,7 @@ function renderPipeline(){
   let html='<div style="display:flex;flex-direction:column;max-width:1120px;">';
   let shown=0;
   PIPELINE_STAGES.forEach(stage=>{
-    const leads = LEADS.filter(l=>l.stage===stage.id && (!_pipeNeedsSourceOnly || leadNeedsSource(l)));
+    const leads = LEADS.filter(l=>l.stage===stage.id && (!_pipeNeedsSourceOnly || leadNeedsSource(l))).sort(compareLeadDates);
     if(_pipeNeedsSourceOnly && !leads.length) return;
     shown+=leads.length;
     html+=`<div style="display:flex;align-items:center;gap:10px;padding:14px 2px 6px;">
@@ -15406,7 +15518,7 @@ function renderPipeline(){
 
   // Archived (dead) leads — collapsible, only appears once at least one lead is archived.
   // The Needs source filter shows its matches here without an extra tap, and does not save.
-  const archived = LEADS.filter(l=>l.stage==='lost' && (!_pipeNeedsSourceOnly || leadNeedsSource(l)));
+  const archived = LEADS.filter(l=>l.stage==='lost' && (!_pipeNeedsSourceOnly || leadNeedsSource(l))).sort(compareLeadDates);
   if(archived.length){
     shown+=_pipeNeedsSourceOnly?archived.length:0;
     html+=`<div ${ _pipeNeedsSourceOnly?'': 'onclick="togglePipeArchived()"'} style="display:flex;align-items:center;gap:8px;padding:18px 2px 6px;${_pipeNeedsSourceOnly?'':'cursor:pointer;'}border-top:1px solid var(--border2);margin-top:12px;">
@@ -15512,6 +15624,7 @@ function editLead(idx){
   document.getElementById('lead-value').value   = l.value   || '';
   document.getElementById('lead-address').value = l.address || '';
   setLeadSourceForm(l.source, l.sourceDetail, true);
+  _setLeadSourceRequiredMark(!!String(l.source||'').trim());
   document.getElementById('lead-notes').value   = l.notes   || '';
   // Change modal title and save button label
   document.querySelector('#modal-lead .modal-title').textContent = 'Edit Lead';
@@ -16423,7 +16536,8 @@ function saveLead(){
   const notes = document.getElementById('lead-notes')?.value.trim();
 
   if(!name){ showToast('Please enter a customer name.'); return; }
-  const picked=readLeadSource();
+  const existing=editingLeadIdx!==null?LEADS[editingLeadIdx]:null;
+  const picked=readLeadSource(existing);
   if(!picked) return;
   const source=picked.source;
   const sourceDetail=picked.sourceDetail;
@@ -16431,8 +16545,9 @@ function saveLead(){
   const leadObj = {
     name, phone, phone2, email, jobType, custType, sqft, value, address, source, sourceDetail, notes,
     detail: [sqft?sqft+' sqft':'', address?address.split(',')[0]:'', source, sourceDetail].filter(Boolean).join(' · '),
-    date: editingLeadIdx!==null ? LEADS[editingLeadIdx].date : 'Added '+new Date().toLocaleDateString('en-US',{month:'short',day:'numeric'}),
-    stage: editingLeadIdx!==null ? LEADS[editingLeadIdx].stage : (_targetStage||'new'),
+    date: existing ? existing.date : leadAddedToday(),
+    createdAt: existing ? (existing.createdAt||'') : '',
+    stage: existing ? existing.stage : (_targetStage||'new'),
   };
 
   if(editingLeadIdx!==null){
