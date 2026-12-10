@@ -845,6 +845,73 @@ test('logged units convert into the priced unit, and a mismatch is not costed', 
   assert.equal(oldCost.matRows[0].review, false);
 });
 
+test('planned material units keep 4-ft stick and Gallon through display and save', async () => {
+  await freshCrewAndSettings();
+  ev(`MATERIALS.splice(0, MATERIALS.length,
+    {name:'VPI Wall Base', unit:'4-ft stick', price:'8'},
+    {name:'Dur-A-Flex Urethane', unit:'Gallon', price:'78'},
+    {name:'ArmorSeal', unit:'2 Gallon', price:'90'}
+  );`);
+  putJob({
+    id: 'plan-units', customer: 'Unit Job', status: 'in_progress', value: '1000',
+    startDate: '2026-10-20', endDate: '2026-10-20', jobType: 'epoxy',
+    plannedMaterials: [
+      { name: 'VPI Wall Base', qty: '12', unit: '4-ft stick' },
+      { name: 'Dur-A-Flex Urethane', qty: '2', unit: 'Gallon' },
+    ],
+  });
+  ev(`document.getElementById('jc-customer').value='Unit Job';`);
+  ev(`document.getElementById('jc-phone').value='';`);
+  ev(`document.getElementById('jc-address').value='';`);
+  ev(`document.getElementById('jc-scope').value='';`);
+  ev(`document.getElementById('jc-jobtype').innerHTML='<option value="epoxy">Epoxy</option>';`);
+  ev(`document.getElementById('jc-jobtype').value='epoxy';`);
+  ev(`document.getElementById('jc-value').value='1000';`);
+  ev('jcRenderMaterials()');
+  const shown = plain(ev(`(() => {
+    const sel = i => document.getElementById('jc-mat-unit-'+i);
+    const opts = i => [...sel(i).options].map(o => o.value);
+    return {
+      v0: sel(0).value, t0: sel(0).selectedOptions[0].textContent, o0: opts(0),
+      v1: sel(1).value, t1: sel(1).selectedOptions[0].textContent, o1: opts(1),
+    };
+  })()`));
+  assert.equal(shown.v0, '4-ft stick');
+  assert.equal(shown.t0, '4-ft stick');
+  assert.equal(shown.v1, 'Gallon');
+  assert.equal(shown.t1, 'Gallon');
+  assert.ok(shown.o0.includes('4-ft stick'));
+  assert.ok(shown.o0.includes('Gallon'));
+  assert.ok(shown.o0.includes('2 Gallon'));
+  assert.ok(shown.o1.includes('Gallons'));
+  assert.notEqual(shown.v1, 'Gallons');
+  // The control's current value is what a change or a form read would write.
+  // It must be the stored unit, not the old first option.
+  ev(`jcMatSet(0,'unit', document.getElementById('jc-mat-unit-0').value);`);
+  ev(`jcMatSet(1,'unit', document.getElementById('jc-mat-unit-1').value);`);
+  ev(`jcMatSet(0,'qty','13');`);
+  const beforeSave = plain(ev(`getJobRecord('plan-units').plannedMaterials`));
+  assert.equal(beforeSave[0].unit, '4-ft stick');
+  assert.equal(beforeSave[1].unit, 'Gallon');
+  await ev('saveJobCard()');
+  const saved = JSON.parse(state.settings.job_records).find(j => j.id === 'plan-units');
+  assert.equal(saved.plannedMaterials[0].unit, '4-ft stick');
+  assert.equal(saved.plannedMaterials[1].unit, 'Gallon');
+  assert.equal(saved.plannedMaterials[0].qty, '13');
+  assert.equal(saved.plannedMaterials[1].qty, '2');
+
+  // Picking the wall base fills 4-ft stick. It does not leave the Gallons default.
+  ev(`_jcId='plan-units'; jcAddMaterial();`);
+  const added = ev(`getJobRecord('plan-units').plannedMaterials.length-1`);
+  assert.equal(ev(`getJobRecord('plan-units').plannedMaterials[${added}].unit`), 'Gallons');
+  ev(`jcMatPick(${added}, 'VPI Wall Base');`);
+  assert.equal(ev(`getJobRecord('plan-units').plannedMaterials[${added}].unit`), '4-ft stick');
+  assert.equal(ev(`document.getElementById('jc-mat-unit-${added}').value`), '4-ft stick');
+  ev(`jcMatPick(${added}, 'Dur-A-Flex Urethane');`);
+  assert.equal(ev(`getJobRecord('plan-units').plannedMaterials[${added}].unit`), 'Gallon');
+  assert.equal(ev(`document.getElementById('jc-mat-unit-${added}').value`), 'Gallon');
+});
+
 test('no page errors', () => {
   assert.deepEqual(consoleErrors.filter(e => !/fetch|network|Not implemented|loadCostingSettings: saved value is not usable/i.test(e)), []);
 });
