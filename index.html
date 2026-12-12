@@ -7696,6 +7696,28 @@ function jcTab(name){
 }
 
 // ── MATERIALS TAB ─────────────────────────────────────────────────────────────
+// The old list was only Gallons/Lbs/Kits/…. A saved unit that was not on it
+// (catalog "4-ft stick", or "Gallon") showed as the first option, Gallons.
+// Catalog units are included, and the stored value stays a real selected option.
+const JC_PLANNED_UNIT_PRESETS=['Gallons','Lbs','Kits','Bags','Sheets','Sq Ft','Each'];
+function jcPlannedUnitOptions(current){
+  const opts=JC_PLANNED_UNIT_PRESETS.slice();
+  const seen=new Set(opts);
+  (typeof MATERIALS!=='undefined'?MATERIALS:[]).forEach(mat=>{
+    const u=String(mat&&mat.unit||'').trim();
+    if(!u||seen.has(u)) return;
+    seen.add(u);
+    opts.push(u);
+  });
+  const cur=String(current==null?'':current);
+  if(cur&&!seen.has(cur)) opts.push(cur);
+  return opts;
+}
+function jcPlannedUnitSelectHtml(i, unit){
+  const cur=String(unit==null?'':unit);
+  const opts=jcPlannedUnitOptions(cur).map(u=>`<option value="${jcEscAttr(u)}"${u===cur?' selected':''}>${jcEscText(u)}</option>`).join('');
+  return `<select class="form-select" id="jc-mat-unit-${i}" onchange="jcMatSet(${i},'unit',this.value)" style="font-size:12px;">${opts}</select>`;
+}
 function jcRenderMaterials(){
   const job=getJobRecord(_jcId); if(!job) return;
   const list=document.getElementById('jc-mat-list');
@@ -7713,9 +7735,7 @@ function jcRenderMaterials(){
         onchange="jcMatPick(${i},this.value)"
         style="font-size:13px;"/>
       <input class="form-input" value="${m.qty||''}" placeholder="Qty" oninput="jcMatSet(${i},'qty',this.value)" style="font-size:13px;text-align:right;"/>
-      <select class="form-select" id="jc-mat-unit-${i}" onchange="jcMatSet(${i},'unit',this.value)" style="font-size:12px;">
-        ${['Gallons','Lbs','Kits','Bags','Sheets','Sq Ft','Each'].map(u=>`<option${m.unit===u?' selected':''}>${u}</option>`).join('')}
-      </select>
+      ${jcPlannedUnitSelectHtml(i, m.unit)}
       <button onclick="jcRemoveMat(${i})" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:20px;line-height:1;width:36px;height:36px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">×</button>`;
     list.appendChild(row);
   });
@@ -7729,25 +7749,19 @@ function jcAddMaterial(){
 function jcRemoveMat(i){ const job=getJobRecord(_jcId); if(!job) return; job.plannedMaterials.splice(i,1); jcRenderMaterials(); }
 function jcMatSet(i,f,v){ const job=getJobRecord(_jcId); if(!job||!job.plannedMaterials[i]) return; job.plannedMaterials[i][f]=v; }
 
-// When user picks a material from the datalist, auto-fill the unit
+// When the user picks a catalog product, fill that product's unit as stored.
+// "Gallon" stays Gallon (it is not rewritten to Gallons) and "4-ft stick" stays itself.
 function jcMatPick(i,name){
   const job=getJobRecord(_jcId); if(!job||!job.plannedMaterials[i]) return;
-  const mat=MATERIALS.find(m=>(m.name||'').toLowerCase()===name.toLowerCase());
+  const mat=MATERIALS.find(m=>(m.name||'').toLowerCase()===String(name||'').toLowerCase());
   if(!mat) return;
-  // Map material unit to one of our select options. A material's unit often carries a package-size
-  // prefix (e.g. "15 Gallon", "5 Gallon" kit) — strip it before matching, same as jcLogPickMaterial
-  // does for the Daily Log's material picker, or "15 gallon" never hits the map (keys are the bare
-  // unit word) and the select is left holding a value none of its options match — rendering blank.
-  const unitMap={gal:'Gallons',gallon:'Gallons',gallons:'Gallons',lb:'Lbs',lbs:'Lbs',pound:'Lbs',pounds:'Lbs',
-    kit:'Kits',kits:'Kits',bag:'Bags',bags:'Bags',sheet:'Sheets',sheets:'Sheets',
-    'sq ft':'Sq Ft','sqft':'Sq Ft','sf':'Sq Ft',each:'Each',ea:'Each'};
-  const bareUnit=(mat.unit||'').replace(/^\d+\.?\d*\s*/,'').trim();
-  const matched=unitMap[bareUnit.toLowerCase()]||unitMap[(mat.unit||'').toLowerCase().trim()]||null;
-  if(matched){
-    job.plannedMaterials[i].unit=matched;
-    const sel=document.getElementById('jc-mat-unit-'+i);
-    if(sel) sel.value=matched;
-  }
+  const unit=String(mat.unit||'').trim();
+  if(!unit||job.plannedMaterials[i].unit===unit) return;
+  job.plannedMaterials[i].unit=unit;
+  const sel=document.getElementById('jc-mat-unit-'+i);
+  if(!sel) return;
+  if(![...sel.options].some(o=>o.value===unit)) jcRenderMaterials();
+  else sel.value=unit;
 }
 
 // ── SUPPLIER INVOICES ────────────────────────────────────────────────────────
@@ -8858,6 +8872,21 @@ function jcCountedHoursForPerson(rows, log){
   if(adj) return {hours:adj.creditedTenths/10,tenths:adj.creditedTenths,clockTenths,source:'credit',adjustment:adj};
   if(log&&log.fullDay) return {hours:8,tenths:JC_CREDIT_DAY_TENTHS,clockTenths,source:'fullDay'};
   return {hours:clockHours,tenths:clockTenths,clockTenths,source:'clock'};
+}
+// Clock minutes, with no 0.1h step. Payroll totals add these, then round once for display.
+// A credit or Full Day is already an exact tenth (6 minutes), so those stay as stored.
+function jcExactMinutesForPerson(rows, log){
+  const list=Array.isArray(rows)?rows:[];
+  if(log&&log.noWork) return 0;
+  const adj=jcFindHourAdjustment(log, list[0]||{});
+  if(adj) return adj.creditedTenths*6;
+  if(log&&log.fullDay) return JC_CREDIT_DAY_TENTHS*6;
+  return list.reduce((sum,c)=>{
+    const s=(c&&c.startTime)||(log&&log.startTime)||'';
+    const e=(c&&c.endTime)||(log&&log.endTime)||'';
+    const mins=jcClockMinuteSpan(s,e);
+    return sum+(mins==null?0:mins);
+  },0);
 }
 function jcLogHasCountedTime(log){
   if(!log||log.noWork) return false;
@@ -10297,6 +10326,7 @@ function _payrollCompute(offset){
         const hrs=counted.hours;
         if(hrs<=0) return;
         if(cash&&!prevailing) return; // off-payroll — not sent to payroll, so not shown here
+        const exactMinutes=jcExactMinutesForPerson(rows, log);
         const key=hasCrew?('c'+c.crewIdx):('n:'+label.toLowerCase());
         const b=bucket(key,label);
         const baseRate=hasCrew?(parseFloat(CREW_DATA[c.crewIdx].hourly)||0):0;
@@ -10315,13 +10345,13 @@ function _payrollCompute(offset){
           addCounted('pwHrs'); b.pwPay+=pay;
           if(!b.pwByJob[jobLabel]) b.pwByJob[jobLabel]={hrs:0,pay:0,tenths:0};
           b.pwByJob[jobLabel].tenths+=counted.tenths; b.pwByJob[jobLabel].hrs=b.pwByJob[jobLabel].tenths/10; b.pwByJob[jobLabel].pay+=pay;
-          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,type:'Prevailing Wage',estimated,credited:counted.source==='credit'});
+          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,exactMinutes,type:'Prevailing Wage',estimated,credited:counted.source==='credit'});
         } else if(ot){
           addCounted('otHrs'); b.otPay+=hrs*baseRate*1.5;
-          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,type:'Overtime',estimated,credited:counted.source==='credit'});
+          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,exactMinutes,type:'Overtime',estimated,credited:counted.source==='credit'});
         } else {
           addCounted('regHrs'); b.regPay+=hrs*baseRate;
-          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,type:'Regular',estimated,credited:counted.source==='credit'});
+          b.days.push({date:ds,job:jobLabel,hrs,tenths:counted.tenths,exactMinutes,type:'Regular',estimated,credited:counted.source==='credit'});
         }
       });
     });
@@ -10344,10 +10374,18 @@ function _payrollCompute(offset){
         const b=bucket('c'+ci,label);
         const baseRate=parseFloat(CREW_DATA[ci].hourly)||0;
         let hrs=8;
-        if(pto.partial&&pto.from&&pto.to){ const h=parseFloat(jcCalcHrs(pto.from,pto.to)); if(h>0) hrs=h; }
+        let exactMinutes=480;
+        if(pto.partial&&pto.from&&pto.to){
+          const h=parseFloat(jcCalcHrs(pto.from,pto.to));
+          if(h>0){
+            hrs=h;
+            const mins=jcClockMinuteSpan(pto.from,pto.to);
+            exactMinutes=mins==null?jcLegacyTenths(hrs)*6:mins;
+          }
+        }
         const ptoTenths=jcLegacyTenths(hrs);
         b.ptoTenths=(b.ptoTenths||0)+ptoTenths; b.ptoHrs=b.ptoTenths/10; b.ptoPay+=hrs*baseRate;
-        b.days.push({date:ds,job:'PTO',hrs:ptoTenths/10,tenths:ptoTenths,type:'PTO'});
+        b.days.push({date:ds,job:'PTO',hrs:ptoTenths/10,tenths:ptoTenths,exactMinutes,type:'PTO'});
       });
     });
   });
@@ -10376,7 +10414,7 @@ function _payrollCompute(offset){
       const b=bucket(key,cd.full);
       const baseRate=parseFloat(cd.hourly)||0;
       b.holTenths=(b.holTenths||0)+80; b.holHrs=b.holTenths/10; b.holPay+=8*baseRate;
-      b.days.push({date:ds,job:'Holiday Pay',hrs:8,tenths:80,type:'Holiday'});
+      b.days.push({date:ds,job:'Holiday Pay',hrs:8,tenths:80,exactMinutes:480,type:'Holiday'});
     });
   });
 
@@ -10387,6 +10425,19 @@ function _payrollCompute(offset){
   CREW_DATA.forEach((cd,ci)=>{ if((cd.full||'').trim().toLowerCase()==='will bradford') return; const b=byKey['c'+ci]; if(b) rows.push(b); });
   Object.keys(byKey).forEach(k=>{ if(k.startsWith('n:')) rows.push(byKey[k]); });
   return {startDate:dates[0], endDate:dates[13], rows, holidaysInPeriod};
+}
+
+function payrollEntryMinutes(e){
+  if(e&&Number.isInteger(e.exactMinutes)&&e.exactMinutes>=0) return e.exactMinutes;
+  return jcLegacyTenths(e&&e.hrs)*6;
+}
+function payrollMinutes(entries){
+  return (entries||[]).reduce((sum,e)=>sum+payrollEntryMinutes(e),0);
+}
+// 4.25h + 3.75h is 480 minutes, which is 8h. One minute is about 0.0167h,
+// so this only absorbs binary rounding, not a real short or long day.
+function payrollDayIsEight(minutes){
+  return Math.abs((Number(minutes)||0)/60-8)<1e-6;
 }
 
 function renderPayroll(){
@@ -10428,12 +10479,15 @@ function renderPayroll(){
     const fmtDay=ds=>{ const dt=new Date(ds+'T12:00:00'); return dt.toLocaleDateString('en-US',{weekday:'short'})+' '+(dt.getMonth()+1)+'/'+dt.getDate(); };
     const dayTypeColor={Overtime:'var(--blue)',['Prevailing Wage']:'var(--purple,#a855f7)',Holiday:'var(--orange)',PTO:'var(--text3)'};
     rows.forEach(r=>{
-      const totalHrs=r.regHrs+r.otHrs+r.pwHrs+r.ptoHrs+r.holHrs;
+      // Hour totals add exact minutes, then fmtH rounds the displayed total once.
+      // Pay stays on the 0.1h counted steps already stored in regPay and the other pay fields.
+      const totalHrs=payrollMinutes(r.days)/60;
       const totalPay=r.regPay+r.otPay+r.pwPay+r.ptoPay+r.holPay;
+      const hoursFor=type=>payrollMinutes((r.days||[]).filter(d=>d.type===type))/60;
       const pwJobs=Object.entries(r.pwByJob||{});
       // Group day entries by date so a multi-job day shows one date header with a per-day
-      // total, instead of repeating the date on every job row — and flag any day whose total
-      // isn't 8h so Will can spot crew-entered mistakes at a glance.
+      // total, instead of repeating the date on every job row — and flag any day whose
+      // unrounded total isn't 8h so Will can spot crew-entered mistakes at a glance.
       const byDate={};
       (r.days||[]).forEach(d=>{ (byDate[d.date]=byDate[d.date]||[]).push(d); });
       const dateKeys=Object.keys(byDate).sort();
@@ -10447,9 +10501,9 @@ function renderPayroll(){
       };
       const dayGroups=dateKeys.map(ds=>{
         const entries=byDate[ds];
-        const dayTenths=entries.reduce((a,e)=>a+(Number.isInteger(e.tenths)?e.tenths:jcLegacyTenths(e.hrs)),0);
-        const dayTotal=dayTenths/10;
-        const flag=dayTenths!==80;
+        const dayMinutes=payrollMinutes(entries);
+        const dayTotal=dayMinutes/60;
+        const flag=!payrollDayIsEight(dayMinutes);
         const flagStyle=flag?'background:var(--red-dim);border-radius:6px;padding:4px 6px;margin:0 -6px;':'padding:2px 0;';
         if(entries.length===1){
           const e=entries[0];
@@ -10473,11 +10527,11 @@ function renderPayroll(){
       <div class="jobs-block" style="padding:16px 18px;margin-bottom:14px;">
         <div style="font-size:15px;font-weight:700;margin-bottom:10px;">${r.label}</div>
         <div style="display:grid;grid-template-columns:1fr auto auto;gap:6px 16px;font-size:13px;align-items:center;">
-          ${line('Regular',r.regHrs,r.regPay)}
-          ${line('Overtime (1.5×)',r.otHrs,r.otPay)}
-          ${line('PTO',r.ptoHrs,r.ptoPay)}
-          ${line('Holiday Pay',r.holHrs,r.holPay,'var(--orange)')}
-          ${pwJobs.map(([jobLabel,pj])=>line('Prevailing Wage — '+jobLabel,pj.hrs,pj.pay,'var(--purple,#a855f7)')).join('')}
+          ${line('Regular',hoursFor('Regular'),r.regPay)}
+          ${line('Overtime (1.5×)',hoursFor('Overtime'),r.otPay)}
+          ${line('PTO',hoursFor('PTO'),r.ptoPay)}
+          ${line('Holiday Pay',hoursFor('Holiday'),r.holPay,'var(--orange)')}
+          ${pwJobs.map(([jobLabel,pj])=>line('Prevailing Wage — '+jobLabel,payrollMinutes((r.days||[]).filter(d=>d.type==='Prevailing Wage'&&d.job===jobLabel))/60,pj.pay,'var(--purple,#a855f7)')).join('')}
           <div style="border-top:1px solid var(--border2);margin-top:4px;padding-top:7px;font-weight:700;">Total</div>
           <div style="border-top:1px solid var(--border2);margin-top:4px;padding-top:7px;text-align:right;font-family:'DM Mono',monospace;font-weight:700;">${fmtH(totalHrs)}</div>
           <div style="border-top:1px solid var(--border2);margin-top:4px;padding-top:7px;text-align:right;font-family:'DM Mono',monospace;font-weight:700;">${fmt(totalPay)}</div>

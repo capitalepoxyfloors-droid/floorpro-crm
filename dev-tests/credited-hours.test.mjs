@@ -789,3 +789,88 @@ test('a crew sign-in does not see the day hour total, and owner and office do', 
   w.document.body.classList.remove('crew-mode');
   showEntry('dashboard');
 });
+
+test('payroll day and period totals add raw minutes, then round once', () => {
+  useFakeCrew();
+  ev(`CREW_DATA[0].hourly='20';`);
+  const savedHolidays = ev(`JSON.stringify([...enabledHolidays])`);
+  ev(`enabledHolidays=new Set(); HOLIDAYS=buildHolidayLookup();`);
+  ev(`Object.keys(ptoSlots).forEach(k=>{ delete ptoSlots[k]; });`);
+  const day2 = '2026-06-24';
+  const pair = (start, end) => ({ crewPresent: [row(0, start, end)] });
+  putJobs([
+    { id: 'sa', customer: 'Salvation Army', startDate: DAY, endDate: day2, dayLogs: {
+      [DAY]: pair('7:45 AM', '12:00 PM'),
+      [day2]: pair('7:45 AM', '12:00 PM'),
+    } },
+    { id: 'haney', customer: 'Haney', startDate: DAY, endDate: day2, dayLogs: {
+      [DAY]: pair('12:15 PM', '4:00 PM'),
+      [day2]: pair('12:15 PM', '4:00 PM'),
+    } },
+  ]);
+  ev('_payrollPeriodOffset=0');
+  const pay = plain(call('_payrollCompute', 0));
+  const person = pay.rows.find(r => r.label === 'Avery Cole');
+  assert.ok(person);
+  for (const ds of [DAY, day2]) {
+    const lines = person.days.filter(d => d.date === ds);
+    assert.deepEqual(lines.map(d => d.exactMinutes).sort((a, b) => a - b), [225, 255]);
+    assert.equal(lines.reduce((s, d) => s + d.exactMinutes, 0), 480);
+    assert.equal(call('payrollDayIsEight', 480), true);
+    // Each line still displays from the 0.1h step: 4.25 → 4.3, 3.75 → 3.8.
+    assert.deepEqual(lines.map(d => d.hrs).sort((a, b) => a - b), [3.8, 4.3]);
+  }
+  // Two exact 8h days. The old total summed the rounded lines: 4.3+3.8+4.3+3.8 = 16.2.
+  assert.equal(person.regHrs, 16.2);
+  assert.equal(person.regPay, 16.2 * 20);
+  ev('renderPayroll()');
+  let text = w.document.getElementById('payroll-content').textContent;
+  assert.match(text, /4\.3h/);
+  assert.match(text, /3\.8h/);
+  assert.match(text, /16h/);
+  assert.equal(text.includes('8.1'), false);
+  assert.equal(text.includes('16.2'), false);
+  assert.equal(text.includes('8h ⚠'), false);
+
+  // 4.3h + 3.8h on the clock is a real 8.1h day and still flags.
+  putJobs([
+    { id: 'north', customer: 'North Shop', startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('7:00 AM', '11:18 AM') } },
+    { id: 'south', customer: 'South Shop', startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('12:00 PM', '3:48 PM') } },
+  ]);
+  const longDay = plain(call('_payrollCompute', 0)).rows.find(r => r.label === 'Avery Cole');
+  assert.equal(longDay.days.reduce((s, d) => s + d.exactMinutes, 0), 486);
+  assert.equal(call('payrollDayIsEight', 486), false);
+  ev('renderPayroll()');
+  text = w.document.getElementById('payroll-content').textContent;
+  assert.match(text, /8\.1h ⚠/);
+
+  // 8h 2m rounds to 8h on screen and still flags, because the check uses the raw total.
+  putJobs([
+    { id: 'north', customer: 'North Shop', startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('7:00 AM', '11:16 AM') } },
+    { id: 'south', customer: 'South Shop', startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('12:00 PM', '3:46 PM') } },
+  ]);
+  const near = plain(call('_payrollCompute', 0)).rows.find(r => r.label === 'Avery Cole');
+  assert.equal(near.days.reduce((s, d) => s + d.exactMinutes, 0), 482);
+  assert.equal(call('payrollDayIsEight', 482), false);
+  ev('renderPayroll()');
+  text = w.document.getElementById('payroll-content').textContent;
+  assert.match(text, /8h ⚠/);
+  assert.equal(text.includes('8.1'), false);
+
+  // Overtime period total uses the same raw sum. Pay stays on the rounded steps.
+  putJobs([
+    { id: 'ot1', customer: 'OT North', overtimeWage: true, startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('7:45 AM', '12:00 PM') } },
+    { id: 'ot2', customer: 'OT South', overtimeWage: true, startDate: DAY, endDate: DAY, dayLogs: { [DAY]: pair('12:15 PM', '4:00 PM') } },
+  ]);
+  const ot = plain(call('_payrollCompute', 0)).rows.find(r => r.label === 'Avery Cole');
+  assert.equal(ot.otHrs, 8.1);
+  assert.equal(ot.otPay, 8.1 * 20 * 1.5);
+  assert.equal(call('payrollDayIsEight', ot.days.reduce((s, d) => s + d.exactMinutes, 0)), true);
+  ev('renderPayroll()');
+  text = w.document.getElementById('payroll-content').textContent;
+  assert.match(text, /Overtime/);
+  assert.equal(text.includes('8.1'), false);
+  assert.equal(text.includes('8h ⚠'), false);
+
+  ev(`enabledHolidays=new Set(${savedHolidays}); HOLIDAYS=buildHolidayLookup();`);
+});
