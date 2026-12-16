@@ -459,6 +459,7 @@ test('pre-login safety fixes against a mocked backend', async () => {
   assert.equal(Object.prototype.hasOwnProperty.call(leadPosts[1].body, 'phone2'), false);
   assert.equal(state.leads[0].name, 'Sam Example');
   assert.equal(state.leads[0].phone, '314-555-0102');
+  assert.equal(leadPosts[1].body.source, '', 'a save that did not come from the new-lead form can still store a blank source');
 
   // ── Source is a required choice. Legacy values stay until a new one is saved. ──
   state.phone2Column = true;
@@ -469,7 +470,7 @@ test('pre-login safety fixes against a mocked backend', async () => {
   const sourceOptions = [...w.document.getElementById('lead-source').options].map(o => o.value);
   assert.deepEqual(sourceOptions, ['', ...lex('LEAD_SOURCES')]);
   assert.deepEqual([...lex('LEAD_SOURCES')], [
-    'Google Maps/GBP',
+    'Google Maps / Business Profile',
     'Google search/website',
     'AI assistant (ChatGPT, Gemini, etc.)',
     'Facebook/Instagram',
@@ -516,12 +517,14 @@ test('pre-login safety fixes against a mocked backend', async () => {
   const added = lex('LEADS')[lex('LEADS').length - 1];
   assert.equal(added.source, 'Other (describe)');
   assert.equal(added.sourceDetail, 'saw the truck');
+  assert.match(added.date, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(w.document.getElementById('modal-lead').classList.contains('open'), false);
   await new Promise(r => setTimeout(r, 40));
   const detailPosts = calls.slice(detailMark).filter(c => c.url.includes('/rest/v1/leads') && c.method === 'POST');
   assert.equal(detailPosts.length, 1);
   assert.equal(detailPosts[0].body.source, 'Other (describe)');
   assert.equal(detailPosts[0].body.source_detail, 'saw the truck');
+  assert.equal(detailPosts[0].body.date_added, added.date);
 
   call('openLeadModalForStage', 'new');
   w.document.getElementById('lead-name').value = 'Referred';
@@ -533,26 +536,48 @@ test('pre-login safety fixes against a mocked backend', async () => {
   assert.equal(referred.source, 'Referral (name who)');
   assert.equal(referred.sourceDetail, 'Dana');
 
-  const legacyValues = ['Wave', 'Facebook / Social', 'Other', 'Google / Website', ''];
+  const legacyValues = ['Wave', 'Facebook / Social', 'Other', 'Google / Website'];
   for (const legacySource of legacyValues) {
-    lex('LEADS').push({ name: 'Legacy ' + (legacySource || 'blank'), source: legacySource, sourceDetail: '', phone: '', phone2: '', email: '', stage: 'new', notes: '', detail: '', date: 'Added Nov 1' });
+    lex('LEADS').push({ name: 'Legacy ' + legacySource, source: legacySource, sourceDetail: '', phone: '', phone2: '', email: '', stage: 'new', notes: '', detail: '', date: 'Added Nov 1' });
     const idx = lex('LEADS').length - 1;
     call('editLead', idx);
     assert.equal(w.document.getElementById('lead-source').value, '', 'legacy value must not be selected: ' + JSON.stringify(legacySource));
     assert.equal(w.document.getElementById('lead-source-legacy').hidden, false);
-    assert.equal(w.document.getElementById('lead-source-legacy').textContent, legacySource.trim() ? ('Old source: ' + legacySource.trim() + '. Pick a real source above.') : 'Old source: none. Pick a real source above.');
+    assert.equal(w.document.getElementById('lead-source-legacy').textContent, 'Old source: ' + legacySource.trim() + '. Pick a real source above.');
+    assert.equal(w.document.getElementById('lead-source-req').hidden, false);
     assert.equal(lex('LEADS')[idx].source, legacySource);
     call('saveLead');
     assert.equal(lex('LEADS')[idx].source, legacySource, 'saving without a new source must not change it');
+    assert.equal(lex('LEADS')[idx].date, 'Added Nov 1', 'editing must not rewrite the stored date');
     assert.equal(w.document.getElementById('modal-lead').classList.contains('open'), true);
   }
+  lex('LEADS').push({ name: 'Legacy blank', source: '', sourceDetail: '', phone: '', phone2: '', email: '', stage: 'new', notes: 'keep me', detail: '', date: 'Added Nov 1' });
+  const blankIdx = lex('LEADS').length - 1;
+  call('editLead', blankIdx);
+  assert.equal(w.document.getElementById('lead-source').value, '');
+  assert.equal(w.document.getElementById('lead-source-legacy').hidden, true);
+  assert.equal(w.document.getElementById('lead-source-err').hidden, true);
+  assert.equal(w.document.getElementById('lead-source-req').hidden, true);
+  w.document.getElementById('lead-notes').value = 'updated note';
+  call('saveLead');
+  assert.equal(lex('LEADS')[blankIdx].source, '');
+  assert.equal(lex('LEADS')[blankIdx].notes, 'updated note');
+  assert.equal(lex('LEADS')[blankIdx].date, 'Added Nov 1');
+  assert.equal(w.document.getElementById('modal-lead').classList.contains('open'), false);
   const waveIdx = lex('LEADS').findIndex(l => l.name === 'Legacy Wave');
   call('editLead', waveIdx);
-  w.document.getElementById('lead-source').value = 'Google Maps/GBP';
+  w.document.getElementById('lead-source').value = 'Google Maps / Business Profile';
   call('leadSourceChanged', true);
   call('saveLead');
-  assert.equal(lex('LEADS')[waveIdx].source, 'Google Maps/GBP');
+  assert.equal(lex('LEADS')[waveIdx].source, 'Google Maps / Business Profile');
   assert.equal(lex('LEADS')[waveIdx].sourceDetail, '');
+  lex('LEADS').push({ name: 'Old GBP', source: 'Google Maps/GBP', sourceDetail: '', phone: '', phone2: '', stage: 'new', notes: '', detail: '', date: '2026-11-20' });
+  const gbpIdx = lex('LEADS').length - 1;
+  assert.equal(call('leadNeedsSource', lex('LEADS')[gbpIdx]), false);
+  call('editLead', gbpIdx);
+  assert.equal(w.document.getElementById('lead-source').value, 'Google Maps / Business Profile');
+  assert.equal(w.document.getElementById('lead-source-legacy').hidden, true);
+  setLex('editingLeadIdx', null);
 
   lex('LEADS').push({ name: 'Truck Lead', source: 'Truck/yard sign', sourceDetail: '', phone: '', phone2: '', stage: 'quoted', notes: '', detail: '', date: 'Added Nov 2' });
   const truckIdx = lex('LEADS').length - 1;
@@ -588,8 +613,16 @@ test('pre-login safety fixes against a mocked backend', async () => {
   const knownRow = [...board.querySelectorAll('.jlist-row')].find(row => row.textContent.includes('Known Source Lead'));
   assert.ok(waveRow, 'legacy lead is on the list');
   assert.match(waveRow.textContent, /Needs source/);
+  assert.match(waveRow.textContent, /Wave/);
   assert.ok(knownRow);
   assert.doesNotMatch(knownRow.textContent, /Needs source/);
+  assert.equal(call('formatLeadDate', '2026-11-20'), 'Nov 20, 2026');
+  assert.equal(call('formatLeadDate', 'Added Nov 19'), 'Nov 19');
+  assert.equal(call('formatLeadDate', 'Added Nov 19', '2026-11-19T15:00:00'), 'Nov 19, 2026');
+  assert.equal(call('leadDateSortKey', 'Added Nov 19', '2026-11-19T15:00:00'), '2026-11-19');
+  assert.equal(call('leadDateSortKey', '2026-11-20'), '2026-11-20');
+  lex('LEADS').push({ name: 'Iso Later', source: 'Repeat customer', sourceDetail: '', stage: 'followup', phone: '', phone2: '', notes: '', detail: '', date: '2026-11-20' });
+  lex('LEADS').push({ name: 'Prose Earlier', source: 'Repeat customer', sourceDetail: '', stage: 'followup', phone: '', phone2: '', notes: '', detail: '', date: 'Added Nov 19', createdAt: '2026-11-19T15:00:00' });
   assert.match(w.document.getElementById('pipe-needs-source').textContent, /Needs source/);
   call('togglePipeNeedsSource');
   const filtered = w.document.getElementById('pipeline-board').textContent;
@@ -599,6 +632,15 @@ test('pre-login safety fixes against a mocked backend', async () => {
   assert.equal(lex('LEADS').find(l => l.name === 'Wave Needs').source, waveBefore);
   call('togglePipeNeedsSource');
   assert.equal(w.document.getElementById('pipe-needs-source').classList.contains('is-on'), false);
+  const datedRows = [...w.document.getElementById('pipeline-board').querySelectorAll('.jlist-row')];
+  const proseRow = datedRows.find(row => row.textContent.includes('Prose Earlier'));
+  const isoRow = datedRows.find(row => row.textContent.includes('Iso Later'));
+  assert.ok(proseRow && isoRow);
+  assert.ok(datedRows.indexOf(proseRow) < datedRows.indexOf(isoRow), 'Added Nov 19 sorts before 2026-11-20');
+  assert.match(proseRow.textContent, /Nov 19, 2026/);
+  assert.match(isoRow.textContent, /Nov 20, 2026/);
+  assert.equal(proseRow.querySelector('.jlist-date').getAttribute('title'), 'Added Nov 19');
+  assert.equal(isoRow.querySelector('.jlist-date').getAttribute('title'), '2026-11-20');
 
   // ── Main screens still render on the sample data ──
   call('renderSchedule');
