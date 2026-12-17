@@ -421,3 +421,42 @@ test('crew still do not see hours or dollar amounts on the log', () => {
   assert.equal(w.document.getElementById('jc-tab-costing').style.display, 'none');
   assert.equal(w.document.getElementById('jc-value').value, '');
 });
+
+test('owner save from the Crew screen keeps the job value', async () => {
+  state.mode = 'ok';
+  const job = baseJob({ value: '49101', scope: 'Original scope' });
+  arm(job, job);
+  w.localStorage.removeItem('fpRole');
+  call('showPage', 'crewview');
+  assert.equal(w.document.getElementById('page-crewview').classList.contains('active'), true);
+  call('openJobCard', JOB);
+  assert.equal(w.document.getElementById('jc-value-group').style.display, 'none');
+  assert.equal(w.document.getElementById('jc-tab-costing').style.display, 'none');
+  assert.equal(w.document.getElementById('jc-invoice-section').style.display, 'none');
+  assert.equal(w.document.getElementById('jc-value').value, '');
+  assert.equal(w.document.getElementById('jc-meta').textContent.includes('49101'), false);
+  assert.equal(w.document.getElementById('jc-meta').textContent.includes('$'), false);
+  const scope = w.document.getElementById('jc-scope');
+  scope.value = 'Seal the shop floor.';
+  scope.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await call('saveJobCard');
+  assert.equal(state.jobs[0].value, '49101');
+  assert.equal(state.jobs[0].scope, 'Seal the shop floor.');
+  assert.equal(lex('JOB_RECORDS')[0].value, '49101');
+  const valueWrites = state.patchCalls.flat().filter(p => p.patch && Object.prototype.hasOwnProperty.call(p.patch, 'value'));
+  assert.equal(valueWrites.length, 0);
+
+  call('showPage', 'dashboard');
+  assert.equal(w.document.getElementById('page-crewview').classList.contains('active'), false);
+  call('openJobCard', JOB);
+  const value = w.document.getElementById('jc-value');
+  assert.notEqual(w.document.getElementById('jc-value-group').style.display, 'none');
+  assert.equal(value.value, '49101');
+  assert.match(w.document.getElementById('jc-meta').textContent, /\$49,101|\$49101/);
+  value.value = '52000';
+  value.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await call('saveJobCard');
+  assert.equal(state.jobs[0].value, '52000');
+  assert.equal(state.jobs[0].scope, 'Seal the shop floor.');
+  assert.equal(lex('JOB_RECORDS')[0].value, '52000');
+});

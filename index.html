@@ -5623,6 +5623,7 @@ const JR_CONFLICT_MSG='Not saved. This job was just changed by someone else. Cop
 const JR_NETWORK_MSG='Not saved. Check your signal and tap Save again.';
 let _jcUserEdited=false;
 let _jcSaveIssue=null; // 'conflict' | 'network' until a successful save of this card
+let _jcValueShown=true; // false when openJobCard hid the price box and cleared it
 function _jcCardOpen(){
   const card=document.getElementById('modal-jobcard');
   return !!(card&&card.classList.contains('open'));
@@ -5641,7 +5642,7 @@ function _jcInfoFormDirty(){
   if(diff('jc-scope', job.scope)) return true;
   const typeEl=document.getElementById('jc-jobtype');
   if(typeEl&&typeEl.options&&typeEl.options.length&&typeEl.value!==(job.jobType||'epoxy')) return true;
-  if(_isOwnerSession()){
+  if(_isOwnerSession()&&_jcValueShown){
     const v=document.getElementById('jc-value');
     if(v&&String(v.value||'')!==String(job.value||'')) return true;
   }
@@ -6870,6 +6871,7 @@ function openJobCard(jobId){
   // only, and only when that load succeeded (see loadAllFromSupabase).
   // Hide pricing + costing tab when opened from crew view page OR in locked crew mode
   const hideValue = document.getElementById('page-crewview')?.classList.contains('active') || localStorage.getItem('fpRole')==='crew';
+  _jcValueShown=!hideValue;
   document.getElementById('jc-value-group').style.display = hideValue ? 'none' : '';
   document.getElementById('jc-tab-costing').style.display = hideValue ? 'none' : '';
   document.getElementById('jc-invoice-section').style.display = hideValue ? 'none' : '';
@@ -11006,8 +11008,8 @@ async function saveJobCard(){
   job.address=document.getElementById('jc-address').value.trim();
   job.scope=document.getElementById('jc-scope').value.trim();
   job.jobType=document.getElementById('jc-jobtype').value;
-  // The value box is hidden for crew and would otherwise save a blank over the price.
-  if(_isOwnerSession()) job.value=document.getElementById('jc-value').value;
+  // The price box is cleared when it is hidden. Copying that blank would wipe the stored value.
+  if(_isOwnerSession()&&_jcValueShown) job.value=document.getElementById('jc-value').value;
   // Sync schedule slot labels if name changed
   if(job.customer&&job.customer!==oldName){
     Object.entries(SLOT_JOB_MAP).forEach(([key,jid])=>{
