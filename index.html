@@ -4466,6 +4466,16 @@ async function deduplicateSlotsByJobRecord(){
 
     const endDate=job.endDate||job.startDate;
     const validDates=new Set([...jcAllDays(job.startDate,endDate),...(job.extraDays||[])]);
+    // A day listed for anyone in crewDays is still this job, even after endDate.
+    const cd=job.crewDays;
+    if(cd&&typeof cd==='object'&&!Array.isArray(cd)){
+      for(const days of Object.values(cd)){
+        if(!Array.isArray(days)) continue;
+        for(const d of days){
+          if(typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)) validDates.add(d);
+        }
+      }
+    }
 
     if(!validDates.has(slotDateStr)){
       toDelete.push({id:slot.id, ci:slot.ci, w:slot.w, d:slot.d, mapKey, label:slot.label, dt:slotDateStr, customer:job.customer, start:job.startDate, end:endDate});

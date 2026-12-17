@@ -236,3 +236,86 @@ test('slot cleanup deletes only when the fresh job agrees, and logs it', async (
   assert.equal(state.slots.length, 0);
   assert.ok(state.audit.some(a => String(a.details || '').includes('501')), 'the deleted slot id is in the audit log');
 });
+
+const CASA = 'casa-reinhardt';
+
+function casaJob(extra) {
+  return Object.assign({
+    id: CASA,
+    customer: 'Reinhardt - CASA Headquarters',
+    startDate: '2026-11-25',
+    endDate: '2026-12-04',
+    extraDays: [],
+    crewNames: 'Brendon Bennett',
+    crewDays: { Brendon: ['2026-11-25', '2026-12-02', '2026-12-15'] },
+    status: 'scheduled',
+    dayLogs: {},
+  }, extra || {});
+}
+
+function slotRow(id, dt) {
+  return { id, crew_idx: 2, week_offset: 0, day_idx: 1, label: 'Reinhardt - CASA Headquarters', job_type: 'epoxy:' + dt };
+}
+
+function armSlots(job, slots) {
+  arm(loadedPair(), [JSON.parse(JSON.stringify(job))]);
+  state.slots = slots.map(s => ({ ...s }));
+  state.settings.slot_job_map = '{}';
+  setLex('SLOT_JOB_MAP', {});
+  state.audit = [];
+  calls.length = 0;
+}
+
+function removedAudits() {
+  return state.audit.filter(a => a && a.action === 'schedule_removed');
+}
+function slotDeletes() {
+  return calls.filter(c => c.method === 'DELETE' && c.url.includes('/scheduled_slots'));
+}
+
+test('a crewDays date outside the job range keeps that slot', async () => {
+  // 2026-12-15: Brendon was still on CASA after the job's recorded end, and load deleted the slot.
+  armSlots(casaJob(), [slotRow(915, '2026-12-15')]);
+  await call('deduplicateSlotsByJobRecord');
+  assert.equal(state.slots.length, 1);
+  assert.equal(state.slots[0].id, 915);
+  assert.equal(slotDeletes().length, 0);
+  assert.equal(removedAudits().length, 0);
+});
+
+test('a slot outside the range but listed in extraDays is kept', async () => {
+  const job = casaJob({ extraDays: ['2026-12-15'], crewDays: { Brendon: ['2026-11-25'] } });
+  armSlots(job, [slotRow(916, '2026-12-15')]);
+  await call('deduplicateSlotsByJobRecord');
+  assert.equal(state.slots.length, 1);
+  assert.equal(state.slots[0].id, 916);
+  assert.equal(slotDeletes().length, 0);
+  assert.equal(removedAudits().length, 0);
+});
+
+test('malformed crewDays does not throw and still drops a date the job does not list', async () => {
+  const shapes = [
+    null,
+    ['2026-12-15'],
+    { Brendon: '2026-12-15' },
+    { Brendon: null },
+    { Brendon: { d: '2026-12-15' } },
+  ];
+  for (const crewDays of shapes) {
+    const job = casaJob({ crewDays });
+    armSlots(job, [slotRow(917, '2026-12-15'), slotRow(918, '2026-12-01')]);
+    await call('deduplicateSlotsByJobRecord');
+    assert.deepEqual(state.slots.map(s => s.id), [918], 'shape ' + JSON.stringify(crewDays));
+    assert.equal(slotDeletes().length, 1, JSON.stringify(crewDays));
+    assert.ok(removedAudits().some(a => String(a.details || '').includes('917')), JSON.stringify(crewDays));
+    assert.equal(removedAudits().some(a => String(a.details || '').includes('918')), false, JSON.stringify(crewDays));
+  }
+  const mixed = casaJob({
+    crewDays: { Brendon: ['2026-12-15', null, 'nope'], Seth: 'Tuesday' },
+  });
+  armSlots(mixed, [slotRow(919, '2026-12-15')]);
+  await call('deduplicateSlotsByJobRecord');
+  assert.equal(state.slots.length, 1);
+  assert.equal(state.slots[0].id, 919);
+  assert.equal(slotDeletes().length, 0);
+});
